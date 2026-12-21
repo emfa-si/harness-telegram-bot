@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from app.backends.errors import InvalidRequest, Unsupported
+from app.backends.errors import HarnessError, InvalidRequest, Unsupported
 from app.backends.pi.backend import PiBackend
 from app.backends.pi.rpc import PiRpc
 
@@ -194,3 +194,48 @@ def test_idle_reaping_closes_the_child_and_keeps_the_file(backend: PiBackend) ->
     reaped, file_kept = asyncio.run(scenario())
     assert reaped is True
     assert file_kept is True
+
+
+def test_delete_session_closes_the_child_and_removes_the_file(backend: PiBackend) -> None:
+    async def scenario() -> tuple[bool, bool, bool, bool]:
+        try:
+            ref = await backend.create_session("hello")
+            node = backend._procs[ref]
+            removed = await backend.delete_session(ref)
+            again = await backend.delete_session(ref)
+            return (
+                removed,
+                again,
+                node.proc.returncode is not None,
+                Path(ref).exists(),
+            )
+        finally:
+            await backend.aclose()
+
+    removed, again, child_closed, file_exists = asyncio.run(scenario())
+    assert removed is True
+    assert again is False
+    assert child_closed is True
+    assert file_exists is False
+
+
+def test_delete_session_refuses_paths_outside_the_session_directory(
+    backend: PiBackend, tmp_path: Path
+) -> None:
+    outside = tmp_path / "outside.jsonl"
+    outside.write_text("{}\n", encoding="utf-8")
+    wrong_suffix = Path(backend._session_dir) / "keep.txt"
+    wrong_suffix.write_text("keep", encoding="utf-8")
+
+    async def scenario() -> None:
+        try:
+            with pytest.raises(HarnessError):
+                await backend.delete_session(str(outside))
+            with pytest.raises(HarnessError):
+                await backend.delete_session(str(wrong_suffix))
+        finally:
+            await backend.aclose()
+
+    asyncio.run(scenario())
+    assert outside.exists()
+    assert wrong_suffix.exists()

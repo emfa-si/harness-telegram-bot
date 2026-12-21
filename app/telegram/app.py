@@ -12,7 +12,13 @@ import time
 from dataclasses import replace
 from typing import Any
 
-from telegram import Update
+from telegram import (
+    BotCommand,
+    BotCommandScopeAllGroupChats,
+    BotCommandScopeAllPrivateChats,
+    BotCommandScopeDefault,
+    Update,
+)
 from telegram.ext import (
     Application,
     CallbackQueryHandler,
@@ -69,6 +75,7 @@ class BotApp:
         # another member's switch. Entries expire after an hour; ids and titles
         # still resolve afterwards.
         self._last_listing: dict[tuple[int, int, int], tuple[list[SessionEntry], float]] = {}
+        self._deleting: set[str] = set()
         self.messenger: Messenger | None = messenger
         self.bot_id = 0
         self.bot_username = ""
@@ -82,6 +89,39 @@ class BotApp:
         self.messenger = TelegramMessenger(application.bot)
         self.state.poller_alive = True
         log.info("bot identified", extra={"event": f"@{self.bot_username}"})
+        await self._register_command_menu(application)
+
+    async def _register_command_menu(self, application: Application) -> None:
+        """Publish the slash popup for default, private and group scopes.
+
+        Mirrors the native Hermes bot. A Bot API hiccup here must not stop
+        polling, so each scope is best-effort and logged.
+        """
+
+        menu = [
+            BotCommand(name, description)
+            for name, description in commands.menu_commands()
+        ]
+        scopes = (
+            BotCommandScopeDefault(),
+            BotCommandScopeAllPrivateChats(),
+            BotCommandScopeAllGroupChats(),
+        )
+        registered = 0
+        for scope in scopes:
+            try:
+                await application.bot.set_my_commands(menu, scope=scope)
+            except Exception as exc:
+                log.warning(
+                    "command menu registration failed",
+                    extra={"scope": type(scope).__name__, "error": type(exc).__name__},
+                )
+            else:
+                registered += 1
+        log.info(
+            "command menu registered",
+            extra={"commands": len(menu), "scopes": registered},
+        )
 
     def build(self) -> Application:
         application = (
@@ -442,6 +482,12 @@ class BotApp:
         if args.search == "":
             await self._reply(message, "Usage: /sessions search <query>")
             return
+        if args.delete:
+            if not args.target or args.search is not None:
+                await self._reply(message, "Usage: /sessions delete <number|id|title>")
+                return
+            await self._delete_target(message, args.target, all_chats=args.all_chats)
+            return
         if args.target:
             await self._resume_target(message, args.target, all_chats=args.all_chats)
             return
@@ -579,29 +625,38 @@ class BotApp:
             [*entries, *extra], key=lambda entry: entry.last_active, reverse=True
         )
 
-    async def _resume_target(self, message: Inbound, target: str, *, all_chats: bool) -> None:
+    async def _entries_for_target(
+        self, message: Inbound, target: str, *, all_chats: bool
+    ) -> list[SessionEntry] | None:
+        entries = self._remembered_listing(message)
+        if entries is not None:
+            return entries
         admin = self.authorizer.is_admin(message)
         if all_chats and admin:
             entries = await self._with_unassigned(
                 self.store.list_all_session_entries(limit=50), None, []
             )
-            entries = [self._origin(entry) for entry in entries]
-        else:
-            entries = self._remembered_listing(message)
-            if entries is None:
-                target_text = target.strip()
-                if target_text.isdigit() and 1 <= int(target_text) <= sessions.MAX_ROWS:
-                    # A bare number only means something next to the list the
-                    # human just read. After a restart the same number would
-                    # point at a different session, so ask for the list instead.
-                    await self._reply(
-                        message,
-                        "That listing has expired. Run /sessions to see the current numbering.",
-                    )
-                    return
-                entries = self.store.list_session_entries(
-                    message.chat_id, message.thread_id, limit=sessions.MAX_ROWS
-                )
+            return [self._origin(entry) for entry in entries]
+        target_text = target.strip()
+        if target_text.isdigit() and 1 <= int(target_text) <= sessions.MAX_ROWS:
+            # A bare number only means something next to the list the human
+            # just read. After a restart the same number would point at a
+            # different session, so ask for the list instead.
+            return None
+        return self.store.list_session_entries(
+            message.chat_id, message.thread_id, limit=sessions.MAX_ROWS
+        )
+
+    async def _resolve_listed_entry(
+        self, message: Inbound, target: str, *, all_chats: bool
+    ) -> SessionEntry | None:
+        entries = await self._entries_for_target(message, target, all_chats=all_chats)
+        if entries is None:
+            await self._reply(
+                message,
+                "That listing has expired. Run /sessions to see the current numbering.",
+            )
+            return None
 
         resolved = sessions.resolve_target(entries, target)
         if isinstance(resolved, sessions.OutOfRange):
@@ -610,12 +665,12 @@ class BotApp:
                 f"There is no session {resolved.index} in this list. "
                 "Run /sessions to see the current numbering.",
             )
-            return
+            return None
         if isinstance(resolved, sessions.NotFound):
             await self._reply(
                 message, f'No session here matches "{resolved.target}". Run /sessions to see the list.'
             )
-            return
+            return None
         if isinstance(resolved, sessions.Ambiguous):
             lines = [f'"{target}" matches several sessions:', ""]
             for index, entry in enumerate(resolved.entries[: sessions.MAX_ROWS], start=1):
@@ -623,12 +678,76 @@ class BotApp:
             lines.append("")
             lines.append("Use the number or the id.")
             await self._reply(message, "\n".join(lines))
-            return
+            return None
+        return resolved.entry
 
-        ok, text = await self._activate_session(message, resolved.entry)
+    async def _resume_target(self, message: Inbound, target: str, *, all_chats: bool) -> None:
+        entry = await self._resolve_listed_entry(message, target, all_chats=all_chats)
+        if entry is None:
+            return
+        ok, text = await self._activate_session(message, entry)
         await self._reply(message, text)
         if not ok:
             return
+
+    async def _delete_target(self, message: Inbound, target: str, *, all_chats: bool) -> None:
+        entry = await self._resolve_listed_entry(message, target, all_chats=all_chats)
+        if entry is None:
+            return
+        admin = self.authorizer.is_admin(message)
+        if not admin:
+            if entry.unassigned:
+                await self._reply(
+                    message, "No session here matches that. Run /sessions to see the list."
+                )
+                return
+            fresh = self.store.get_session_entry(
+                message.chat_id, message.thread_id, entry.session_id
+            )
+            if fresh is None:
+                await self._reply(
+                    message, "No session here matches that. Run /sessions to see the list."
+                )
+                return
+            entry = fresh
+            if self.store.session_bound_elsewhere(
+                entry.session_id, message.chat_id, message.thread_id
+            ):
+                await self._reply(
+                    message,
+                    "That session is also bound to another chat. Ask the operator to delete it.",
+                )
+                return
+        if self._session_busy(message, entry.session_id):
+            await self._reply(
+                message,
+                "A run is still in progress. Wait for it to finish or /abort, then delete.",
+            )
+            return
+        title = entry.title or "untitled"
+        token = self._token("x", entry.session_id, str(message.user_id), entry.title or "")
+        await self._reply(
+            message,
+            f'Delete session "{title}" ({sessions.short_id(entry.session_id)})?\n'
+            "This deletes the session and removes it from every chat. It cannot be undone.",
+            keyboards.delete_session_keyboard(message.chat_id, message.thread_id, token),
+        )
+
+    def _session_busy(self, message: Inbound, session_id: str) -> bool:
+        return (
+            self.runner.busy(message.key)
+            or session_id in self.runner.active_sessions.values()
+            or session_id in self._deleting
+        )
+
+    def _forget_session(self, session_id: str) -> None:
+        """Drop remembered listings containing a deleted id so numbers do not shift."""
+
+        self._last_listing = {
+            key: value
+            for key, value in self._last_listing.items()
+            if all(entry.session_id != session_id for entry in value[0])
+        }
 
     async def _activate_session(self, message: Inbound, entry: SessionEntry) -> tuple[bool, str]:
         """Switch this conversation to ``entry``; return (ok, reply copy)."""
@@ -817,6 +936,8 @@ class BotApp:
             await self._callback_agent(message, parts)
         elif action == "s":
             await self._callback_switch(message, parts)
+        elif action == "x":
+            await self._callback_delete(message, parts)
         else:
             if self.messenger:
                 await self.messenger.answer_callback(message.callback_id or "", "This control has expired.")
@@ -958,6 +1079,124 @@ class BotApp:
             await self.messenger.edit_text(
                 message.chat_id, message.message_id, f"Agent set to {agent}."
             )
+
+    async def _callback_delete(self, message: Inbound, parts: list[str]) -> None:
+        if len(parts) < 4:
+            return
+        try:
+            chat_id, thread_id = int(parts[0]), int(parts[1])
+        except ValueError:
+            return
+        token, decision = parts[2], parts[3]
+        if (chat_id, thread_id) != (message.chat_id, message.thread_id):
+            if self.messenger:
+                await self.messenger.answer_callback(message.callback_id or "", "Wrong conversation.")
+            return
+        choice = self._choices.get(token)
+        if choice is None or choice[0] != "x":
+            if self.messenger:
+                await self.messenger.answer_callback(
+                    message.callback_id or "", "This control has expired."
+                )
+            return
+        _, session_id, requester, title = choice
+        if requester != str(message.user_id):
+            if self.messenger:
+                await self.messenger.answer_callback(
+                    message.callback_id or "", "Only the person who asked can confirm."
+                )
+            return
+        if decision != "1":
+            self._choices.pop(token, None)
+            if self.messenger:
+                await self.messenger.answer_callback(message.callback_id or "", "Cancelled.")
+                await self.messenger.edit_text(
+                    message.chat_id, message.message_id, "Deletion cancelled."
+                )
+            return
+
+        admin = self.authorizer.is_admin(message)
+        if not admin:
+            fresh = self.store.get_session_entry(message.chat_id, message.thread_id, session_id)
+            if fresh is None:
+                self._choices.pop(token, None)
+                if self.messenger:
+                    await self.messenger.answer_callback(
+                        message.callback_id or "", "No session here matches that."
+                    )
+                return
+            if self.store.session_bound_elsewhere(
+                session_id, message.chat_id, message.thread_id
+            ):
+                self._choices.pop(token, None)
+                if self.messenger:
+                    await self.messenger.answer_callback(
+                        message.callback_id or "",
+                        "That session is also bound to another chat. Ask the operator to delete it.",
+                    )
+                return
+            title = fresh.title or title
+        if session_id in self._deleting:
+            if self.messenger:
+                await self.messenger.answer_callback(
+                    message.callback_id or "", "Deletion is already in progress."
+                )
+            return
+        if self._session_busy(message, session_id):
+            if self.messenger:
+                await self.messenger.answer_callback(
+                    message.callback_id or "",
+                    "A run is still in progress; wait or /abort, then try again.",
+                )
+            return
+
+        # Consume the token before awaiting so a double tap cannot run two
+        # deletes; restore it only when the harness call failed and the user
+        # may retry.
+        self._choices.pop(token, None)
+        self._deleting.add(session_id)
+        try:
+            deleted = await self.backend.delete_session(session_id)
+        except HarnessError as exc:
+            self._choices[token] = choice
+            if self.messenger:
+                await self.messenger.answer_callback(message.callback_id or "", exc.user_message)
+            return
+        finally:
+            self._deleting.discard(session_id)
+
+        conversation = self.store.get_conversation(message.chat_id, message.thread_id)
+        was_active = bool(conversation and conversation.active_session_id == session_id)
+        removed = self.store.delete_session_bindings(session_id)
+        self.store.cancel_pending_for_session(session_id)
+        self._forget_session(session_id)
+        if was_active:
+            await self.runner.refresh_dashboard(message)
+
+        name = title or sessions.short_id(session_id)
+        if deleted:
+            copy = f'🗑 Deleted session "{name}" ({sessions.short_id(session_id)}).'
+        else:
+            copy = (
+                f'🗑 Session "{name}" ({sessions.short_id(session_id)}) was already gone; '
+                "removed from the list."
+            )
+        if was_active:
+            copy += "\nThis conversation will start a new session on the next message."
+        if self.messenger:
+            await self.messenger.answer_callback(
+                message.callback_id or "", "Deleted." if deleted else "Removed."
+            )
+            await self.messenger.edit_text(message.chat_id, message.message_id, copy)
+        log.info(
+            "session deleted",
+            extra={
+                "session_id": session_id,
+                "deleted": bool(deleted),
+                "bindings_removed": removed,
+                "was_active": was_active,
+            },
+        )
 
     async def _callback_switch(self, message: Inbound, parts: list[str]) -> None:
         if len(parts) < 3:

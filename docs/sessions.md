@@ -88,9 +88,22 @@ from step 2 are the fallback.
 
 ## Telegram command menu
 
-The one-line description in the command menu ("Browse and resume previous
-sessions") is BotFather state, not repository state. Set it once with
-`/setcommands` for each bot; the bot's behaviour is what this change delivers.
+The bot registers its own command menu on startup with `setMyCommands` for the
+default, private-chat and group-chat scopes (the same scopes the native Hermes
+bot uses). The canonical list and descriptions live in
+`app/telegram/commands.py`; a `setMyCommands` failure is logged and does not
+stop polling. No BotFather `/setcommands` edit is needed.
+
+## Deleting a session
+
+`/sessions delete <number|id|title>` (aliases `remove`, `rm`) resolves the
+target like resume and shows a Delete / Cancel keyboard. Only the requester can
+confirm. Confirming deletes the session in the harness (OpenCode
+`DELETE /api/session/{id}`; Pi removes the JSONL file and closes the child),
+removes every binding for it, clears active pointers and refreshes the
+dashboard when the chat was on it. A session already gone from the harness is
+cleaned up with an "already gone" note instead of an error. Deletion is refused
+while the chat or target session is running (`/abort` first).
 
 ## Why the agent container cannot run this deploy
 

@@ -227,6 +227,12 @@ class OpenCodeClient:
         data = await self._json("GET", f"/api/session/{session_id}")
         return data or {}
 
+    async def delete_session(self, session_id: str) -> bool:
+        """Delete a session and its child sessions; False when already absent."""
+
+        await self._request("DELETE", f"/api/session/{session_id}")
+        return True
+
     async def context_limits(self) -> dict[str, int]:
         """Map ``provider/model`` to ``limit.context`` from the model catalogue.
 

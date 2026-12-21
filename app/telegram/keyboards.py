@@ -96,6 +96,19 @@ def sessions_keyboard(chat_id: int, thread_id: int, sessions: list[tuple[str, st
     )
 
 
+def delete_session_keyboard(chat_id: int, thread_id: int, token: str) -> Any:
+    """Confirm a session deletion; the short token keeps callback data under 64 bytes."""
+
+    return _markup(
+        [
+            [
+                ("🗑 Delete", f"x:{chat_id}:{thread_id}:{token}:1"),
+                ("Cancel", f"x:{chat_id}:{thread_id}:{token}:0"),
+            ]
+        ]
+    )
+
+
 def parse_callback(data: str) -> tuple[str, list[str]]:
     parts = data.split(":")
     if not parts or not parts[0]:

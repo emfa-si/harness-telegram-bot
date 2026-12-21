@@ -22,10 +22,11 @@ class Args:
     all_chats: bool = False
     search: str | None = None
     target: str = ""
+    delete: bool = False
 
     @property
     def empty(self) -> bool:
-        return not self.all_chats and self.search is None and not self.target
+        return not self.all_chats and self.search is None and not self.target and not self.delete
 
 
 @dataclass(frozen=True, slots=True)
@@ -59,7 +60,8 @@ def _unquote(text: str) -> str:
 
 
 def parse_args(argument: str) -> Args:
-    """Split ``all``, ``search <q>`` (alias ``find``) and a resume target."""
+    """Split ``all``, ``delete``/``remove``/``rm``, ``search <q>`` (alias
+    ``find``) and a resume/delete target."""
 
     text = argument.strip()
     if not text:
@@ -68,7 +70,20 @@ def parse_args(argument: str) -> Args:
     keyword = head.lower()
     if keyword in ("all", "--all"):
         tail = parse_args(rest)
-        return Args(all_chats=True, search=tail.search, target=tail.target)
+        return Args(
+            all_chats=True,
+            search=tail.search,
+            target=tail.target,
+            delete=tail.delete,
+        )
+    if keyword in ("delete", "remove", "rm"):
+        tail = parse_args(rest)
+        return Args(
+            all_chats=tail.all_chats,
+            search=tail.search,
+            target=tail.target,
+            delete=True,
+        )
     if keyword in ("search", "find"):
         return Args(search=_unquote(rest))
     return Args(target=_unquote(text))
@@ -202,7 +217,8 @@ def format_listing(
     if notice:
         lines.append(notice)
     lines.append(
-        "Resume: /resume <number> or /resume <id>. Rename: /title <name>."
+        "Resume: /resume <number> or /resume <id>. Rename: /title <name>. "
+        "Delete: /sessions delete <number>."
     )
     if not search:
         lines.append("More: /sessions search <query> · /sessions all (admin).")

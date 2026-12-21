@@ -20,14 +20,22 @@ its messages; human-to-human chatter costs nothing.
 - **Pinned dashboard** — session, model, context, cost, queue depth; edited in
   place, never duplicated.
 - **Sessions** — `/sessions` browses this chat's sessions and resumes one by
-  number, id or title; `/sessions search <query>`, `/sessions all` (admin) and
+  number, id or title; `/sessions delete <n|id|title>` removes one after a
+  confirmation button; `/sessions search <query>`, `/sessions all` (admin) and
   `/title` to name the current one. One queue per chat/topic so two humans are
   answered in order and sessions never interleave.
+- **Slash command menu** — on startup the bot publishes its canonical commands
+  to Telegram for default, private and group scopes, so typing `/` shows the
+  command popup with descriptions (same as the native Hermes bot).
 - **Voice** — notes are transcribed (Whisper-compatible); `/tts off|auto|all`.
 - **Status bubble** — a slow turn shows `⏳ Working… 1m 05s` instead of silence.
 
 Commands: `/start /help /id /new /context /status /abort /trigger /tts /sessions
-/resume /switch /title /model /agent /say`
+/resume /switch /title /model /agent`
+
+The same canonical commands are published to Telegram with `setMyCommands` on
+startup (default, private and group scopes), so typing `/` opens the command
+popup with descriptions.
 
 ### Resuming a session
 
@@ -42,9 +50,13 @@ overrides it. Then:
 - `/resume <title>` — by the name set with `/title Nightly build`.
 - `/sessions search deploy` — filter titles and ids; `/sessions find` is an
   alias.
+- `/sessions delete 2` — remove the second session after confirming with the
+  Delete button; `/sessions remove` and `/sessions rm` are aliases. Deleting
+  clears every binding for that session and clears the active pointer; the next
+  message in this chat starts a new session.
 - `/sessions all` — only the configured admin (first allowlisted user): every
   chat's sessions plus harness sessions no chat is bound to (`unassigned`), so
-  a session can be recovered after the bot database is recreated.
+  a session can be recovered or deleted after the bot database is recreated.
 
 A switch is refused while a turn is running or queued in that conversation
 (finish it or `/abort`), and a session that no longer exists in the harness is

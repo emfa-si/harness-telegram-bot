@@ -107,3 +107,18 @@ async def test_server_error_maps_to_unavailable() -> None:
     with pytest.raises(Unavailable):
         await client.info()
     await client.aclose()
+
+
+async def test_delete_session_uses_delete_and_maps_success_and_gone() -> None:
+    recorder = Recorder(status=204)
+    client = build(recorder)
+    assert await client.delete_session("ses_1") is True
+    assert recorder.requests[0].method == "DELETE"
+    assert recorder.requests[0].url.path == "/api/session/ses_1"
+    await client.aclose()
+
+    gone = Recorder(status=404, payload={"error": "SessionNotFound"})
+    client = build(gone)
+    with pytest.raises(SessionGone):
+        await client.delete_session("ses_gone")
+    await client.aclose()

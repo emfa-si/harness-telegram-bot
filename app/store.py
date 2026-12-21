@@ -658,6 +658,38 @@ class Store:
             )
         return cur.rowcount > 0
 
+    def delete_session_bindings(self, session_id: str) -> int:
+        """Remove every binding for a session and clear active pointers to it.
+
+        A session can be bound to more than one conversation (the admin ``all``
+        view can rebind one). Deleting it in the harness makes every binding
+        stale, so all rows go and every conversation active on it points at no
+        session; the next message starts a new one. Turns stay for the audit
+        trail.
+        """
+
+        now = _now()
+        with self._conn:
+            cur = self._conn.execute(
+                "DELETE FROM session_bindings WHERE session_id=?", (session_id,)
+            )
+            self._conn.execute(
+                "UPDATE conversations SET active_session_id=NULL, updated_at=? "
+                "WHERE active_session_id=?",
+                (now, session_id),
+            )
+        return cur.rowcount
+
+    def session_bound_elsewhere(self, session_id: str, chat_id: int, thread_id: int) -> bool:
+        """True when another conversation also binds this session id."""
+
+        row = self._conn.execute(
+            "SELECT 1 FROM session_bindings "
+            "WHERE session_id=? AND NOT (chat_id=? AND thread_id=?) LIMIT 1",
+            (session_id, chat_id, thread_id),
+        ).fetchone()
+        return row is not None
+
     # -- turns -----------------------------------------------------------
 
     def record_turn(

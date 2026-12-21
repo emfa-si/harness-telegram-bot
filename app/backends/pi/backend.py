@@ -155,6 +155,29 @@ class PiBackend:
     async def session_exists(self, ref: str) -> bool:
         return await asyncio.to_thread(Path(ref).exists)
 
+    async def delete_session(self, ref: str) -> bool:
+        path = Path(ref)
+        candidate = path if path.is_absolute() else self._session_dir / path
+        resolved = candidate.resolve()
+        root = self._session_dir.resolve()
+        if not resolved.is_relative_to(root) or resolved.suffix != ".jsonl":
+            raise HarnessError("refusing to delete a file outside the Pi session directory")
+
+        node = self._procs.pop(ref, None)
+        if node is not None:
+            await self._rpc.close(node)
+
+        def _unlink() -> bool:
+            try:
+                resolved.unlink()
+            except FileNotFoundError:
+                return False
+            except OSError as exc:
+                raise HarnessError("the Pi session file could not be removed") from exc
+            return True
+
+        return await asyncio.to_thread(_unlink)
+
     async def list_sessions(self, limit: int = 10) -> list[dict[str, Any]]:
         return [
             {"id": str(item.path), "title": item.label, "updated": int(item.updated)}

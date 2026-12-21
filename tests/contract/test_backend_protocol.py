@@ -96,3 +96,20 @@ async def test_tool_activity_reaches_the_hook() -> None:
 
     assert "shell" in seen
     assert seen[-1] is None, "the label must clear when the tool finishes"
+
+
+def test_delete_session_on_both_backends(tmp_path) -> None:
+    async def run(backend: Backend) -> tuple[bool, bool, bool]:
+        await backend.start()
+        ref = await backend.create_session("conv")
+        removed = await backend.delete_session(ref)
+        exists = await backend.session_exists(ref)
+        again = await backend.delete_session(ref)
+        await backend.aclose()
+        return removed, exists, again
+
+    for name, backend in _built(tmp_path):
+        removed, exists, again = asyncio.run(run(backend))
+        assert removed is True, name
+        assert exists is False, name
+        assert again is False, name

@@ -104,6 +104,12 @@ class OpenCodeBackend:
         except SessionGone:
             return False
 
+    async def delete_session(self, ref: str) -> bool:
+        try:
+            return await self._client.delete_session(ref)
+        except SessionGone:
+            return False
+
     async def list_sessions(self, limit: int = 10) -> list[dict[str, Any]]:
         return await self._client.list_sessions(limit=limit)
 

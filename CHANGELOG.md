@@ -3,6 +3,30 @@
 All notable changes to this project are documented here. Format follows
 Keep a Changelog; versions use semantic versioning.
 
+## [0.5.0] — 2026-12-21
+
+Slash commands now show Telegram's command popup with descriptions (as the
+native Hermes bot does), and `/sessions` can remove a session, not only list
+and resume it.
+
+### Added
+
+- Startup registers `setMyCommands` for the default, private-chat and group
+  scopes with the 14 canonical commands and descriptions; a failure is logged
+  and does not block polling. No BotFather `/setcommands` edit is needed.
+- `/sessions delete <number|id|title>` (aliases `remove`, `rm`) shows a Delete
+  and Cancel keyboard. Only the requester can confirm; non-admins can only
+  remove sessions bound to their own conversation; a busy chat or active
+  session is refused with `/abort` advice.
+- Confirmed deletion calls the shared backend `delete_session` (OpenCode
+  `DELETE /api/session/{id}`, including child sessions; Pi closes the cached
+  child and removes the JSONL file), removes every binding for that session,
+  clears active pointers, cancels pending interactions and forgets the old
+  listing numbering. A session already gone in the harness is cleaned up with
+  an "already gone" note.
+- `/help`, `README.md` and `docs/sessions.md` document the menu and delete
+  form.
+
 ## [0.4.1] — 2026-11-24
 
 Sessions are named, not labelled with the speaker. `/sessions` used to show
