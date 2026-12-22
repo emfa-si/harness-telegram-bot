@@ -360,3 +360,216 @@ async def test_search_finds_a_derived_name(bot_app, fake_server, store, messenge
     )
     text = listing(messenger)
     assert "Fix the login button" in text
+
+
+# -- delete --------------------------------------------------------------
+
+
+def delete_prompt(messenger):
+    return next(
+        (item for item in reversed(messenger.sent) if item.text.startswith("Delete session")),
+        None,
+    )
+
+
+def delete_callback(messenger, *, confirm: bool = True) -> str:
+    prompt = delete_prompt(messenger)
+    assert prompt is not None
+    button = prompt.keyboard.inline_keyboard[0][0 if confirm else 1]
+    return button.callback_data
+
+
+async def click(bot_app, data: str, **kwargs) -> None:
+    await bot_app.on_callback(
+        callback_update(data, **kwargs), SimpleNamespace(bot=None)
+    )
+
+
+async def test_delete_prompts_before_deleting_then_confirm_removes(bot_app, fake_server, store, messenger) -> None:
+    seed(store)
+    bind(fake_server, store, "ses_aaaaaa111111", "Nightly build")
+    bind(fake_server, store, "ses_bbbbbb222222", "Write docs")
+    await send(bot_app, cmd("/sessions", update_id=1))
+
+    await send(bot_app, cmd("/sessions delete 2", update_id=2))
+
+    prompt = delete_prompt(messenger)
+    assert prompt is not None
+    assert 'Delete session "Nightly build" (111111)?' in prompt.text
+    assert "ses_aaaaaa111111" in fake_server.sessions
+    assert store.get_session_entry(-100123, 0, "ses_aaaaaa111111") is not None
+
+    await click(bot_app, delete_callback(messenger), update_id=3, user_id=111)
+
+    assert "ses_aaaaaa111111" in fake_server.deleted
+    assert "ses_aaaaaa111111" not in fake_server.sessions
+    assert store.get_session_entry(-100123, 0, "ses_aaaaaa111111") is None
+    assert messenger.callbacks[-1][1] == "Deleted."
+    assert any('Deleted session "Nightly build"' in item.text for item in messenger.edited)
+
+
+async def test_delete_cancel_keeps_session(bot_app, fake_server, store, messenger) -> None:
+    seed(store)
+    bind(fake_server, store, "ses_aaaaaa111111", "Nightly build")
+    await send(bot_app, cmd("/sessions delete Nightly build", update_id=1))
+
+    await click(bot_app, delete_callback(messenger, confirm=False), update_id=2, user_id=111)
+
+    assert "ses_aaaaaa111111" in fake_server.sessions
+    assert store.get_session_entry(-100123, 0, "ses_aaaaaa111111") is not None
+    assert messenger.callbacks[-1][1] == "Cancelled."
+    assert messenger.edited[-1].text == "Deletion cancelled."
+
+
+async def test_delete_active_session_clears_pointer_and_next_message_starts_fresh(
+    bot_app, fake_server, store, messenger
+) -> None:
+    store.touch_conversation(111, 0, "private", None)
+    fake_server.sessions["ses_aaaaaa111111"] = {"id": "ses_aaaaaa111111", "title": "Nightly build"}
+    store.bind_session(111, 0, "ses_aaaaaa111111", "Nightly build", bound_by=111)
+
+    await send(bot_app, cmd("/sessions delete Nightly build", chat_type="private", chat_id=111, update_id=1))
+    await click(bot_app, delete_callback(messenger), update_id=2, user_id=111, chat_type="private", chat_id=111)
+
+    assert store.get_conversation(111, 0).active_session_id is None
+    assert any("will start a new session" in item.text for item in messenger.edited)
+
+    await send(bot_app, update("Fresh topic", chat_type="private", chat_id=111, update_id=3))
+    await wait_for(lambda: len(fake_server.prompts) == 1)
+    fresh = store.get_conversation(111, 0).active_session_id
+    assert fresh is not None and fresh != "ses_aaaaaa111111"
+
+
+async def test_delete_gone_session_cleans_stale_binding(bot_app, fake_server, store, messenger) -> None:
+    seed(store)
+    store.bind_session(-100123, 0, "ses_gone", "Gone", bound_by=111)
+    await send(bot_app, cmd("/sessions delete Gone", update_id=1))
+
+    await click(bot_app, delete_callback(messenger), update_id=2, user_id=111)
+
+    assert store.get_session_entry(-100123, 0, "ses_gone") is None
+    assert messenger.callbacks[-1][1] == "Removed."
+    assert any("was already gone" in item.text for item in messenger.edited)
+
+
+async def test_delete_admin_can_remove_unassigned_session(bot_app, fake_server, store) -> None:
+    seed(store)
+    bind(fake_server, store, "ses_aaaaaa111111", "Mine")
+    fake_server.sessions["ses_lost11"] = {"id": "ses_lost11", "title": "Orphan"}
+    await send(bot_app, cmd("/sessions all", user_id=111, update_id=1))
+
+    await send(bot_app, cmd("/sessions delete Orphan", user_id=111, update_id=2))
+    await click(bot_app, delete_callback(bot_app.messenger), update_id=3, user_id=111)
+
+    assert "ses_lost11" in fake_server.deleted
+    assert "ses_lost11" not in fake_server.sessions
+
+
+async def test_delete_busy_conversation_is_refused(bot_app, fake_server, store, messenger, runner) -> None:
+    seed(store)
+    bind(fake_server, store, "ses_aaaaaa111111", "Nightly build")
+    runner._active_session[(-100123, 0)] = "ses_aaaaaa111111"
+
+    await send(bot_app, cmd("/sessions delete Nightly build", update_id=1))
+
+    assert any(
+        "A run is still in progress" in item.text and "/abort" in item.text
+        for item in messenger.sent
+    )
+    assert delete_prompt(messenger) is None
+    assert "ses_aaaaaa111111" in fake_server.sessions
+
+
+async def test_delete_non_admin_cannot_resolve_other_chats_session(bot_app, fake_server, store, messenger) -> None:
+    seed(store)
+    bind(fake_server, store, "ses_aaaaaa111111", "Mine")
+    fake_server.sessions["ses_other1"] = {"id": "ses_other1", "title": "Other chat"}
+    store.bind_session(777, 0, "ses_other1", "Other chat", bound_by=111)
+
+    await send(bot_app, cmd("/sessions all delete Other chat", user_id=222, update_id=1))
+
+    assert any("No session here matches" in item.text for item in messenger.sent)
+    assert delete_prompt(messenger) is None
+    assert "ses_other1" in fake_server.sessions
+
+
+async def test_delete_is_refused_when_session_is_bound_to_another_chat(
+    bot_app, fake_server, store, messenger
+) -> None:
+    seed(store)
+    bind(fake_server, store, "ses_shared1", "Shared")
+    store.bind_session(777, 0, "ses_shared1", "Shared", bound_by=111)
+
+    await send(bot_app, cmd("/sessions delete Shared", user_id=222, update_id=1))
+
+    assert any("also bound to another chat" in item.text for item in messenger.sent)
+    assert delete_prompt(messenger) is None
+    assert "ses_shared1" in fake_server.sessions
+
+
+async def test_delete_wrong_user_cannot_confirm(bot_app, fake_server, store, messenger) -> None:
+    seed(store)
+    bind(fake_server, store, "ses_aaaaaa111111", "Nightly build")
+    await send(bot_app, cmd("/sessions delete Nightly build", user_id=111, update_id=1))
+    data = delete_callback(messenger)
+
+    await click(bot_app, data, update_id=2, user_id=222)
+
+    assert messenger.callbacks[-1][1] == "Only the person who asked can confirm."
+    assert "ses_aaaaaa111111" in fake_server.sessions
+    assert store.get_session_entry(-100123, 0, "ses_aaaaaa111111") is not None
+
+
+async def test_delete_wrong_chat_and_stale_token_are_refused(bot_app, fake_server, store, messenger) -> None:
+    seed(store)
+    bind(fake_server, store, "ses_aaaaaa111111", "Nightly build")
+    await send(bot_app, cmd("/sessions delete Nightly build", user_id=111, update_id=1))
+    data = delete_callback(messenger)
+
+    await click(bot_app, data, update_id=2, user_id=111, chat_id=-100999)
+    assert messenger.callbacks[-1][1] == "Wrong conversation."
+
+    await click(bot_app, "x:-100123:0:c999:1", update_id=3, user_id=111)
+    assert messenger.callbacks[-1][1] == "This control has expired."
+    assert "ses_aaaaaa111111" in fake_server.sessions
+
+
+async def test_delete_usage_aliases_and_ambiguity(bot_app, fake_server, store, messenger) -> None:
+    seed(store)
+    await send(bot_app, cmd("/sessions delete", update_id=1))
+    assert any("Usage: /sessions delete" in item.text for item in messenger.sent)
+
+    bind(fake_server, store, "ses_aaaaaa111111", "Same")
+    bind(fake_server, store, "ses_bbbbbb222222", "Same")
+    await send(bot_app, cmd("/sessions rm Same", update_id=2))
+    assert any("matches several sessions" in item.text for item in messenger.sent)
+    assert delete_prompt(messenger) is None
+
+    await send(bot_app, cmd("/sessions remove Nightly", update_id=3))
+    assert any("No session here matches" in item.text for item in messenger.sent)
+
+
+async def test_delete_harness_failure_keeps_bindings(bot_app, fake_server, store, messenger) -> None:
+    seed(store)
+    bind(fake_server, store, "ses_aaaaaa111111", "Nightly build")
+    fake_server.fail_delete = 500
+    await send(bot_app, cmd("/sessions delete Nightly build", update_id=1))
+
+    await click(bot_app, delete_callback(messenger), update_id=2, user_id=111)
+
+    assert messenger.callbacks[-1][1] == "the harness is unreachable right now."
+    assert "ses_aaaaaa111111" in fake_server.sessions
+    assert store.get_session_entry(-100123, 0, "ses_aaaaaa111111") is not None
+
+
+async def test_delete_forgets_the_numbering(bot_app, fake_server, store, messenger) -> None:
+    seed(store)
+    bind(fake_server, store, "ses_aaaaaa111111", "Nightly build")
+    bind(fake_server, store, "ses_bbbbbb222222", "Write docs")
+    await send(bot_app, cmd("/sessions", update_id=1))
+    await send(bot_app, cmd("/sessions delete 2", update_id=2))
+
+    await click(bot_app, delete_callback(messenger), update_id=3, user_id=111)
+    await send(bot_app, cmd("/sessions 1", update_id=4))
+
+    assert any("listing has expired" in item.text for item in messenger.sent)

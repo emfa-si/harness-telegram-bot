@@ -171,3 +171,35 @@ def test_clean_title_collapses_whitespace_and_caps_length() -> None:
     assert sessions.clean_title("  Nightly   build \n") == "Nightly build"
     assert sessions.clean_title("   ") is None
     assert len(sessions.clean_title("x" * 200) or "") == sessions.MAX_TITLE
+
+
+# -- delete parsing ------------------------------------------------------
+
+
+def test_delete_keywords_parse_target() -> None:
+    for keyword in ("delete", "remove", "rm"):
+        args = sessions.parse_args(f"{keyword} 2")
+        assert args.delete is True
+        assert args.target == "2"
+        assert args.empty is False
+
+
+def test_delete_combines_with_all_in_either_order() -> None:
+    first = sessions.parse_args("all delete Orphan")
+    second = sessions.parse_args("delete all Orphan")
+    for args in (first, second):
+        assert args.all_chats is True
+        assert args.delete is True
+        assert args.target == "Orphan"
+
+
+def test_delete_without_target_is_not_empty() -> None:
+    args = sessions.parse_args("delete")
+    assert args.delete is True
+    assert args.target == ""
+    assert args.empty is False
+
+
+def test_listing_footer_mentions_delete() -> None:
+    text = sessions.format_listing(ROWS, now=1_700_003_600)
+    assert "Delete: /sessions delete <number>" in text

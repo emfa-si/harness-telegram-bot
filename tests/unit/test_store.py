@@ -247,3 +247,31 @@ def test_migration_clears_author_shaped_titles(tmp_path) -> None:
     assert migrated.binding_title(-100, 0, "ses_author") is None
     assert migrated.binding_title(-100, 0, "ses_chat") is None
     assert migrated.binding_title(-100, 0, "ses_named") == "Nightly build"
+
+
+def test_delete_session_bindings_removes_every_chat_and_clears_active(store: Store) -> None:
+    store.touch_conversation(-100, 0, "supergroup", "room")
+    store.touch_conversation(-100, 5, "supergroup", "room")
+    store.touch_conversation(-100, 9, "supergroup", "room")
+    store.bind_session(-100, 0, "ses_del", "Delete me", bound_by=111)
+    store.bind_session(-100, 5, "ses_del", "Delete me", bound_by=111)
+    store.bind_session(-100, 9, "ses_keep", "Keep me", bound_by=111)
+    turn_id = store.record_turn(
+        chat_id=-100,
+        thread_id=0,
+        session_id="ses_del",
+        user_id=111,
+        update_id=61,
+        trigger="mention",
+    )
+    assert turn_id is not None
+
+    removed = store.delete_session_bindings("ses_del")
+
+    assert removed == 2
+    assert store.get_conversation(-100, 0).active_session_id is None
+    assert store.get_conversation(-100, 5).active_session_id is None
+    assert store.get_conversation(-100, 9).active_session_id == "ses_keep"
+    assert store.list_session_entries(-100, 0) == []
+    assert [entry.session_id for entry in store.list_session_entries(-100, 9)] == ["ses_keep"]
+    assert store.turns_for_session("ses_del") == 1

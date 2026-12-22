@@ -18,6 +18,7 @@ class FakeOpenCode:
         self.sessions: dict[str, dict[str, Any]] = {}
         self.prompts: list[tuple[str, str, dict[str, Any]]] = []
         self.interrupts: list[str] = []
+        self.deleted: list[str] = []
         self.permission_replies: list[tuple[str, str, str]] = []
         self.form_replies: list[tuple[str, str, dict[str, Any]]] = []
         self.model_calls: list[tuple[str, str, str]] = []
@@ -26,6 +27,7 @@ class FakeOpenCode:
         self.generated: list[str] = []
         self.generate_text = '"Small steps still move you forward."'
         self.fail_prompt: int | None = None
+        self.fail_delete: int | None = None
         self.publish_on_prompt = True
         self.permission_request: tuple[str, str] | None = None
         self.tool_calls: list[str] = []
@@ -131,6 +133,16 @@ class FakeOpenCode:
                     ]
                 },
             )
+
+        if method == "DELETE" and path.startswith("/api/session/"):
+            session_id = path.split("/")[3]
+            if self.fail_delete:
+                return httpx.Response(self.fail_delete, json={"error": "nope"})
+            if session_id not in self.sessions:
+                return httpx.Response(404, json={"error": "SessionNotFound"})
+            self.sessions.pop(session_id)
+            self.deleted.append(session_id)
+            return httpx.Response(204)
 
         if method == "GET" and path.startswith("/api/session/"):
             session_id = path.split("/")[3]
