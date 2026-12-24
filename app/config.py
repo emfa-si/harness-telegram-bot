@@ -55,6 +55,7 @@ class Settings:
     data_dir: Path
     health_host: str
     health_port: int
+    ask_chat_id: int | None
     max_attachment_mb: int
     log_level: str
     stt_url: str
@@ -127,6 +128,16 @@ class Settings:
         except ValueError as exc:
             raise ConfigError("HEALTH_PORT must be an integer") from exc
 
+        raw_ask_chat = (env.get("ASK_CHAT_ID") or "").strip()
+        ask_chat_id: int | None = None
+        if raw_ask_chat:
+            try:
+                ask_chat_id = int(raw_ask_chat)
+            except ValueError as exc:
+                raise ConfigError("ASK_CHAT_ID must be a numeric chat id") from exc
+            if ask_chat_id <= 0:
+                raise ConfigError("ASK_CHAT_ID must be a positive private chat id")
+
         try:
             max_mb = int(env.get("MAX_ATTACHMENT_MB") or 20)
         except ValueError as exc:
@@ -184,6 +195,7 @@ class Settings:
             data_dir=Path(env.get("DATA_DIR") or "/data"),
             health_host=(env.get("HEALTH_HOST") or "127.0.0.1").strip(),
             health_port=port,
+            ask_chat_id=ask_chat_id,
             max_attachment_mb=max_mb,
             log_level=level,
             stt_url=(env.get("STT_API_URL") or "").strip().rstrip("/"),

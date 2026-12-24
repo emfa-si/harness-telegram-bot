@@ -4,9 +4,9 @@ from app.store import Store
 
 
 def test_migration_is_idempotent(store: Store) -> None:
-    assert store.schema_version() == 7
+    assert store.schema_version() == 8
     store.migrate()
-    assert store.schema_version() == 7
+    assert store.schema_version() == 8
 
 
 def test_delivery_ledger_dedupes_updates(store: Store) -> None:
@@ -120,7 +120,7 @@ def test_migration_collapses_existing_duplicate_bindings(tmp_path) -> None:
 
     migrated = Store(path)
     migrated.migrate()
-    assert migrated.schema_version() == 7
+    assert migrated.schema_version() == 8
     assert len(migrated.list_bindings(-100, 0)) == 1
     assert migrated.list_session_entries(-100, 0)[0].session_id == "ses_a"
 
@@ -243,7 +243,7 @@ def test_migration_clears_author_shaped_titles(tmp_path) -> None:
 
     migrated = Store(path)
     migrated.migrate()
-    assert migrated.schema_version() == 7
+    assert migrated.schema_version() == 8
     assert migrated.binding_title(-100, 0, "ses_author") is None
     assert migrated.binding_title(-100, 0, "ses_chat") is None
     assert migrated.binding_title(-100, 0, "ses_named") == "Nightly build"

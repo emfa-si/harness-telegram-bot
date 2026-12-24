@@ -22,6 +22,7 @@ def settings(tmp_path: Path) -> Settings:
         {
             "TELEGRAM_BOT_TOKEN": "123456:TESTTOKENVALUE",
             "TELEGRAM_ALLOWED_USER_IDS": "111,222",
+            "ASK_CHAT_ID": "111",
             "OPENCODE_SERVER_PASSWORD": "server-secret-value",
             "DATA_DIR": str(tmp_path / "data"),
             "TELEGRAM_TRIGGER": "mention",

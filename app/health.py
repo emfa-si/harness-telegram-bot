@@ -3,15 +3,24 @@
 from __future__ import annotations
 
 import time
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
 
-from fastapi import FastAPI, Response
+from fastapi import FastAPI, HTTPException, Response
+from pydantic import BaseModel, StrictInt, StrictStr
 
 from app.config import Settings
-from app.store import Store
+from app.store import AskConflict, Store
 
 STALE_AFTER = 300.0
+AskHandler = Callable[[int | str, str, str], Awaitable[dict[str, Any]]]
+
+
+class AskBody(BaseModel):
+    issue: StrictInt | StrictStr
+    request_id: StrictStr
+    what: StrictStr
 
 
 @dataclass
@@ -55,8 +64,18 @@ class HealthState:
         )
 
 
-def create_app(settings: Settings, store: Store, state: HealthState) -> FastAPI:
-    app = FastAPI(title="harness-telegram-bot", docs_url=None, redoc_url=None)
+def create_app(
+    settings: Settings,
+    store: Store,
+    state: HealthState,
+    ask_handler: AskHandler | None = None,
+) -> FastAPI:
+    app = FastAPI(
+        title="harness-telegram-bot",
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
+    )
 
     @app.get("/healthz")
     async def healthz(response: Response) -> dict[str, Any]:
@@ -74,5 +93,18 @@ def create_app(settings: Settings, store: Store, state: HealthState) -> FastAPI:
     async def audit(limit: int = 20) -> dict[str, Any]:
         limit = max(1, min(limit, 200))
         return {"turns": store.audit(limit)}
+
+    if ask_handler is not None:
+
+        @app.post("/internal/ask")
+        async def internal_ask(body: AskBody) -> dict[str, Any]:
+            try:
+                return await ask_handler(body.issue, body.request_id, body.what)
+            except AskConflict as exc:
+                raise HTTPException(status_code=409, detail=str(exc)) from exc
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            except RuntimeError as exc:
+                raise HTTPException(status_code=502, detail=str(exc)) from exc
 
     return app

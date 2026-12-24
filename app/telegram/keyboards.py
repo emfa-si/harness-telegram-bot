@@ -109,6 +109,30 @@ def delete_session_keyboard(chat_id: int, thread_id: int, token: str) -> Any:
     )
 
 
+def ask_keyboard(token: str, link: str) -> Any:
+    """Task-pick approval card: Approve, Reject and the GitHub link."""
+
+    from telegram import InlineKeyboardButton, InlineKeyboardMarkup
+
+    return InlineKeyboardMarkup(
+        [
+            [
+                InlineKeyboardButton("✅ Approve", callback_data=f"k:{token}:ok"),
+                InlineKeyboardButton("❌ Reject", callback_data=f"k:{token}:no"),
+            ],
+            [InlineKeyboardButton("🔗 View on GitHub", url=link)],
+        ]
+    )
+
+
+def ask_decided_keyboard(link: str) -> Any:
+    """A decided card keeps only the GitHub link button."""
+
+    from telegram import InlineKeyboardButton, InlineKeyboardMarkup
+
+    return InlineKeyboardMarkup([[InlineKeyboardButton("🔗 View on GitHub", url=link)]])
+
+
 def parse_callback(data: str) -> tuple[str, list[str]]:
     parts = data.split(":")
     if not parts or not parts[0]:
