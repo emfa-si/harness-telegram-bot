@@ -29,15 +29,16 @@ Coverage added by this change:
   unknown token/invalid choice, edit failure still runs continuation, and
   startup resume of a decided ask without duplicate turns.
 
-## Published image (measured 2026-12-24T18:35Z)
+## Published image (measured 2026-12-24T18:40Z)
 
-- Tag: `ghcr.io/emfa-si/harness-telegram-bot:0.6.0`
+- Tag at this build: `ghcr.io/emfa-si/harness-telegram-bot:0.6.0`
 - Digest (multi-arch index, `linux/amd64` + `linux/arm64`):
-  `sha256:da87162127397d72ec7ac337f7d36779fe652229c2b2fdfd083e3fb5fad24ae7`
-- Built from `601815848eabbb7b5c12f0176b7bf4c00cd037eb` by publish workflow
-  run `51644296059` (`success`). PR: `emfa-si/harness-telegram-bot#2`.
-- `apps/david/bot.yaml` in the matching `emfa-si/arch-k3s` patch pins this
-  digest (rollback tag: `0.5.0`).
+  `sha256:e140c7045d08cd6ecce6c7e510379a7525ea0b51732d7bec539265fcbd9f670c`
+- Built from main merge commit `28887c19d3f937be8915a6f9353e6ccb40f0f630`
+  (PR `emfa-si/harness-telegram-bot#2`) by publish workflow run `51645188405`
+  (`success`). The branch build `6018158` was `sha256:da87162127397d72ec7ac337f7d36779fe652229c2b2fdfd083e3fb5fad24ae7`.
+- `apps/david/bot.yaml` in the matching `emfa-si/arch-k3s` patch pins the
+  main digest above (rollback tag: `0.5.0`).
 
 ## Not yet measured
 
