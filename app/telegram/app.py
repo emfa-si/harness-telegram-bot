@@ -8,8 +8,11 @@ behaviour testable without a live bot.
 from __future__ import annotations
 
 import logging
+import re
+import secrets
 import time
 from dataclasses import replace
+from datetime import UTC, datetime
 from typing import Any
 
 from telegram import (
@@ -33,7 +36,7 @@ from app.backends.errors import HarnessError
 from app.config import Settings
 from app.health import HealthState
 from app.speech.stt import SttClient, SttError
-from app.store import TTS_MODES, SessionEntry, Store
+from app.store import TTS_MODES, Ask, AskConflict, SessionEntry, Store
 from app.telegram import commands, keyboards, sessions, voice
 from app.telegram.attachments import AttachmentError, collect
 from app.telegram.auth import Authorizer
@@ -122,6 +125,78 @@ class BotApp:
             "command menu registered",
             extra={"commands": len(menu), "scopes": registered},
         )
+
+    async def create_ask_card(self, issue: int | str, request_id: str, what: str) -> dict[str, Any]:
+        """Send one task-pick approval card and return only its public handle."""
+
+        raw_issue = str(issue).strip().lstrip("#")
+        if not re.fullmatch(r"[0-9]+", raw_issue) or int(raw_issue) <= 0:
+            raise ValueError("issue must be a positive issue number")
+        issue_number = str(int(raw_issue))
+        if not re.fullmatch(r"[A-Za-z0-9._-]{1,64}", request_id):
+            raise ValueError("request_id must be 1-64 letters, digits, dot, dash or underscore")
+        summary = " ".join(str(what).split())
+        if not summary:
+            raise ValueError("what must not be empty")
+        if len(summary) > 500:
+            raise ValueError("what must be at most 500 characters")
+
+        if self.settings.ask_chat_id is not None:
+            chat_id = self.settings.ask_chat_id
+        elif len(self.settings.allowed_user_ids) == 1:
+            chat_id = next(iter(self.settings.allowed_user_ids))
+        else:
+            raise ValueError("ASK_CHAT_ID is required when multiple users are allowlisted")
+        if not self.settings.is_user_allowed(chat_id) or not self.settings.is_chat_allowed(chat_id):
+            raise ValueError("ask chat is not an allowlisted private chat")
+        link = f"https://github.com/emfa-si/tasks/issues/{issue_number}"
+        text = f"#{issue_number} needs your OK: {summary}"
+
+        token = secrets.token_hex(5)
+        while self.store.get_ask(token) is not None:
+            token = secrets.token_hex(5)
+        existing = self.store.latest_ask_for_request(request_id)
+        if existing is not None and existing.status != "send_failed":
+            if existing.issue != issue_number or existing.text != text:
+                raise AskConflict("request_id already used with different content")
+        ask, created = self.store.create_ask(
+            token=token,
+            request_id=request_id,
+            issue=issue_number,
+            link=link,
+            chat_id=chat_id,
+            thread_id=0,
+            text=text,
+        )
+        if not created:
+            status = {
+                "open": "pending",
+                "sending": "pending",
+                "approved": "resolved",
+                "rejected": "resolved",
+            }.get(ask.status, ask.status)
+            return {"status": status, "token": ask.token, "message_id": ask.message_id}
+
+        if self.messenger is None:
+            self.store.mark_ask_failed(token)
+            raise RuntimeError("bot messenger is not ready")
+        try:
+            message_id = await self.messenger.send_text(
+                chat_id,
+                text,
+                thread_id=0,
+                keyboard=keyboards.ask_keyboard(token, link),
+            )
+        except Exception:
+            self.store.mark_ask_failed(token)
+            log.exception("ask card send failed", extra={"issue": issue_number})
+            raise RuntimeError("could not send the ask card") from None
+        self.store.mark_ask_sent(token, message_id)
+        log.info(
+            "ask card sent",
+            extra={"issue": issue_number, "request_id": request_id, "message_id": message_id},
+        )
+        return {"status": "sent", "token": token, "message_id": message_id}
 
     def build(self) -> Application:
         application = (
@@ -938,6 +1013,8 @@ class BotApp:
             await self._callback_switch(message, parts)
         elif action == "x":
             await self._callback_delete(message, parts)
+        elif action == "k":
+            await self._callback_ask(message, parts)
         else:
             if self.messenger:
                 await self.messenger.answer_callback(message.callback_id or "", "This control has expired.")
@@ -1197,6 +1274,100 @@ class BotApp:
                 "was_active": was_active,
             },
         )
+
+    async def _callback_ask(self, message: Inbound, parts: list[str]) -> None:
+        if len(parts) < 2:
+            return
+        token, choice = parts[0], parts[1]
+        if choice not in ("ok", "no"):
+            if self.messenger:
+                await self.messenger.answer_callback(message.callback_id or "", "Invalid request.")
+            return
+        ask, reason = self.store.claim_ask(token, choice, message.user_id, message.chat_id)
+        if ask is None:
+            if self.messenger:
+                await self.messenger.answer_callback(message.callback_id or "", reason or "Request unavailable.")
+            return
+
+        verdict = "✅ Approved" if choice == "ok" else "❌ Rejected"
+        if self.messenger:
+            await self.messenger.answer_callback(message.callback_id or "", verdict)
+        when = datetime.fromtimestamp(
+            ask.decided_at if ask.decided_at is not None else time.time(), UTC
+        ).strftime("%Y-%m-%d %H:%M UTC")
+        decision = (
+            f"✅ Approved by Javier — {when}"
+            if choice == "ok"
+            else f"❌ Rejected by Javier — {when}"
+        )
+        if self.messenger:
+            try:
+                await self.messenger.edit_text(
+                    message.chat_id,
+                    message.message_id,
+                    f"{ask.text}\n\n{decision}",
+                    keyboard=keyboards.ask_decided_keyboard(ask.link),
+                )
+            except Exception:
+                log.warning("could not edit decided ask card", exc_info=True)
+
+        try:
+            await self._submit_ask_continuation(ask, message)
+            self.store.mark_ask_submitted(ask.token)
+        except Exception:
+            log.exception("could not start ask continuation")
+
+    def _ask_continuation_inbound(self, ask: Ask, message: Inbound | None = None) -> Inbound:
+        chat_type = "private" if ask.chat_id > 0 else "supergroup"
+        user_id = (
+            message.user_id
+            if message is not None
+            else (ask.decided_by or next(iter(self.settings.allowed_user_ids)))
+        )
+        display_name = (
+            message.display_name
+            if message is not None
+            else (self.store.participant_name(user_id) or "Javier")
+        )
+        return Inbound(
+            # Stable per ask so a startup replay cannot record a second turn.
+            update_id=-(int(ask.token, 16) + 1),
+            message_id=ask.message_id or 0,
+            chat_id=ask.chat_id,
+            chat_type=chat_type,
+            chat_title=None,
+            thread_id=ask.thread_id,
+            user_id=user_id,
+            display_name=display_name,
+            username=message.username if message is not None else None,
+            is_bot=False,
+            text=f"{ask.choice} {ask.request_id}",
+            entities=(),
+            quote=None,
+            callback_id=None,
+            callback_data=None,
+            voice_input=False,
+        )
+
+    async def _submit_ask_continuation(self, ask: Ask, message: Inbound | None = None) -> None:
+        """Run the decision as the attended turn a typed reply would create."""
+
+        continuation = self._ask_continuation_inbound(ask, message)
+        trigger = Trigger(
+            kind="private" if continuation.is_private else "policy_all",
+            text=continuation.text,
+        )
+        await self.runner.submit(Job(message=continuation, trigger=trigger))
+
+    async def resume_pending_asks(self) -> None:
+        """Submit decisions that were committed before a crash or send failure."""
+
+        for ask in self.store.pending_ask_submissions():
+            try:
+                await self._submit_ask_continuation(ask)
+                self.store.mark_ask_submitted(ask.token)
+            except Exception:
+                log.exception("could not resume ask continuation")
 
     async def _callback_switch(self, message: Inbound, parts: list[str]) -> None:
         if len(parts) < 3:

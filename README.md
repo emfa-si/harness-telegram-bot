@@ -145,6 +145,13 @@ services:
 - `GET /healthz` — `status`, `backend`, poller state, agent reachability.
 - `GET /readyz` — schema version.
 - `GET /audit` — recent turns (who, session, cost, status; never message text).
+- `POST /internal/ask` — cluster-internal task-pick ask card. Accepts
+  `{"issue", "request_id", "what"}`, sends one English card to the private ask
+  chat with **✅ Approve / ❌ Reject / 🔗 View on GitHub**, and returns only
+  `{"status", "token", "message_id"}`. A tap atomically records the first
+  decision, edits the card, and submits `ok <ID>` / `no <ID>` as an attended
+  turn through the normal runner/session path. Expose it only through a
+  cluster-internal Service + NetworkPolicy (no public ingress).
 - Logs never carry tokens, prompt text or attachment contents.
 
 ## Images and rollback

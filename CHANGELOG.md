@@ -3,6 +3,31 @@
 All notable changes to this project are documented here. Format follows
 Keep a Changelog; versions use semantic versioning.
 
+## [0.6.0] — 2026-12-24
+
+Task-pick v2 approval cards for OpenCode agents: an internal ask endpoint,
+first-tap-only buttons, and an attended continuation through the normal
+session path.
+
+### Added
+
+- `POST /internal/ask` (same FastAPI server as health) accepts
+  `{issue, request_id, what}`, validates input, and sends one English card
+  `#<issue> needs your OK: <what>` to the private ask chat (lowest allowlisted
+  user id, or `ASK_CHAT_ID`) with inline buttons **✅ Approve**, **❌ Reject**
+  and **🔗 View on GitHub**. The response carries only `status`, `token` and
+  `message_id`; repeating the same `request_id` returns the existing card.
+- SQLite schema v8 adds `asks` (tokenized callback data, first-decision
+  atomic claim, send-failed retry). Callback data is `k:<token>:ok|no`.
+- A tap edits the card to `✅ Approved by Javier — <UTC>` or
+  `❌ Rejected by Javier — <UTC>` (removing Approve/Reject and keeping only
+  **🔗 View on GitHub**) and submits `ok <ID>` / `no <ID>` to the normal
+  `Runner` as an attended turn in the ask conversation. Later taps answer
+  `Already resolved`; unauthorized users and other chats are refused.
+- Unit/integration tests for the store, endpoint, card copy, idempotency,
+  approve/reject, second tap, unauthorized, wrong chat, unknown token and
+  send failure.
+
 ## [0.5.0] — 2026-12-21
 
 Slash commands now show Telegram's command popup with descriptions (as the

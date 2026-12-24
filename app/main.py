@@ -109,6 +109,7 @@ async def run() -> int:
         return 2
 
     runner.set_messenger(bot_app.messenger)  # type: ignore[arg-type]
+    await bot_app.resume_pending_asks()
 
     stop = asyncio.Event()
 
@@ -120,7 +121,7 @@ async def run() -> int:
         with contextlib.suppress(NotImplementedError):
             loop.add_signal_handler(sig, _request_stop)
 
-    api = create_app(settings, store, state)
+    api = create_app(settings, store, state, ask_handler=bot_app.create_ask_card)
     server = uvicorn.Server(
         uvicorn.Config(api, host=settings.health_host, port=settings.health_port, log_level="warning")
     )

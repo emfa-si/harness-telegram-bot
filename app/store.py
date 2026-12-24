@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 TTS_MODES = ("off", "all", "auto")
 # Text-only by default: a voice note is transcribed and answered in text, and
 # audio is sent only when the user explicitly asks for it or enables /tts.
@@ -93,6 +93,27 @@ CREATE TABLE IF NOT EXISTS pending_interactions (
     decided_at          INTEGER,
     created_at          INTEGER NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS asks (
+    token        TEXT PRIMARY KEY,
+    request_id   TEXT NOT NULL,
+    issue        TEXT NOT NULL,
+    link         TEXT NOT NULL,
+    chat_id      INTEGER NOT NULL,
+    thread_id    INTEGER NOT NULL DEFAULT 0,
+    message_id   INTEGER,
+    text         TEXT NOT NULL,
+    status       TEXT NOT NULL,
+    created_at   INTEGER NOT NULL,
+    decided_at   INTEGER,
+    decided_by   INTEGER,
+    choice       TEXT,
+    submitted_at INTEGER
+);
+
+CREATE INDEX IF NOT EXISTS asks_request_idx ON asks(request_id);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_asks_active_request
+    ON asks(request_id) WHERE status NOT IN ('send_failed', 'superseded');
 
 CREATE TABLE IF NOT EXISTS delivery (
     update_id INTEGER PRIMARY KEY,
@@ -175,6 +196,27 @@ class Pending:
     payload: dict[str, Any]
     state: str
     decided_by: int | None
+
+
+@dataclass(frozen=True, slots=True)
+class Ask:
+    token: str
+    request_id: str
+    issue: str
+    link: str
+    chat_id: int
+    thread_id: int
+    message_id: int | None
+    text: str
+    status: str
+    decided_by: int | None
+    decided_at: int | None
+    choice: str | None
+    submitted_at: int | None = None
+
+
+class AskConflict(ValueError):
+    """Raised when a request_id is reused with different card content."""
 
 
 def _now() -> int:
@@ -876,6 +918,151 @@ class Store:
             if pending:
                 result.append(pending)
         return result
+
+    # -- asks (task-pick approval cards) --------------------------------
+
+    @staticmethod
+    def _ask(row: sqlite3.Row | None) -> Ask | None:
+        if row is None:
+            return None
+        return Ask(
+            token=row["token"],
+            request_id=row["request_id"],
+            issue=row["issue"],
+            link=row["link"],
+            chat_id=int(row["chat_id"]),
+            thread_id=int(row["thread_id"]),
+            message_id=row["message_id"],
+            text=row["text"],
+            status=row["status"],
+            decided_by=row["decided_by"],
+            decided_at=row["decided_at"],
+            choice=row["choice"],
+            submitted_at=row["submitted_at"],
+        )
+
+    def get_ask(self, token: str) -> Ask | None:
+        row = self._conn.execute("SELECT * FROM asks WHERE token=?", (token,)).fetchone()
+        return self._ask(row)
+
+    def latest_ask_for_request(self, request_id: str) -> Ask | None:
+        row = self._conn.execute(
+            "SELECT * FROM asks WHERE request_id=? ORDER BY rowid DESC LIMIT 1",
+            (request_id,),
+        ).fetchone()
+        return self._ask(row)
+
+    def create_ask(
+        self,
+        *,
+        token: str,
+        request_id: str,
+        issue: str,
+        link: str,
+        chat_id: int,
+        thread_id: int,
+        text: str,
+    ) -> tuple[Ask, bool]:
+        """Insert an ask unless this request already has a non-failed card.
+
+        Returns ``(ask, created)``. A previous ``send_failed`` attempt can be
+        retried with a fresh token, so a Telegram outage does not make the
+        request permanently unsendable.
+        """
+
+        existing = self.latest_ask_for_request(request_id)
+        if existing is not None and existing.status != "send_failed":
+            return existing, False
+        try:
+            with self._conn:
+                self._conn.execute(
+                    "UPDATE asks SET status='superseded' WHERE request_id=? AND status='send_failed'",
+                    (request_id,),
+                )
+                self._conn.execute(
+                    "INSERT INTO asks(token, request_id, issue, link, chat_id, thread_id, text, status, created_at)"
+                    " VALUES(?, ?, ?, ?, ?, ?, ?, 'sending', ?)",
+                    (token, request_id, issue, link, chat_id, thread_id, text, _now()),
+                )
+        except sqlite3.IntegrityError:
+            # Another caller created the active card between the read and the
+            # insert; the partial unique index decided who owns this request.
+            current = self.latest_ask_for_request(request_id)
+            if current is not None:
+                return current, False
+            raise
+        created = self.get_ask(token)
+        assert created is not None
+        return created, True
+
+    def mark_ask_sent(self, token: str, message_id: int | None) -> None:
+        with self._conn:
+            self._conn.execute(
+                "UPDATE asks SET message_id=?, status='open' WHERE token=? AND status='sending'",
+                (message_id, token),
+            )
+
+    def mark_ask_failed(self, token: str) -> None:
+        with self._conn:
+            self._conn.execute(
+                "UPDATE asks SET status='send_failed' WHERE token=? AND status='sending'",
+                (token,),
+            )
+
+    def mark_ask_submitted(self, token: str) -> None:
+        with self._conn:
+            self._conn.execute(
+                "UPDATE asks SET submitted_at=? WHERE token=?", (_now(), token)
+            )
+
+    def pending_ask_submissions(self) -> list[Ask]:
+        """Decided asks whose attended continuation was not submitted yet."""
+
+        rows = self._conn.execute(
+            "SELECT * FROM asks WHERE status IN ('approved', 'rejected') "
+            "AND submitted_at IS NULL ORDER BY rowid"
+        ).fetchall()
+        return [ask for row in rows if (ask := self._ask(row)) is not None]
+
+    def claim_ask(
+        self, token: str, choice: str, user_id: int, chat_id: int
+    ) -> tuple[Ask | None, str | None]:
+        """Atomically record the first decision for an ask.
+
+        Returns ``(ask, None)`` on success or ``(None, reason)`` when the tap
+        must be refused. ``choice`` is ``ok`` or ``no``.
+        """
+
+        status = "approved" if choice == "ok" else "rejected"
+        conn = self._conn
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute("SELECT * FROM asks WHERE token=?", (token,)).fetchone()
+            if row is None:
+                conn.rollback()
+                return None, "Unknown request"
+            if int(row["chat_id"]) != int(chat_id):
+                conn.rollback()
+                return None, "Request belongs to another chat"
+            if row["status"] in ("approved", "rejected"):
+                conn.rollback()
+                return None, "Already resolved"
+            if row["status"] != "open":
+                conn.rollback()
+                return None, "Request is not active"
+            cur = conn.execute(
+                "UPDATE asks SET status=?, choice=?, decided_at=?, decided_by=? "
+                "WHERE token=? AND status='open' AND chat_id=?",
+                (status, choice, _now(), user_id, token, chat_id),
+            )
+            if cur.rowcount != 1:
+                conn.rollback()
+                return None, "Already resolved"
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        return self.get_ask(token), None
 
     # -- audit -----------------------------------------------------------
 
