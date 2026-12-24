@@ -29,9 +29,19 @@ Coverage added by this change:
   unknown token/invalid choice, edit failure still runs continuation, and
   startup resume of a decided ask without duplicate turns.
 
+## Published image (measured 2026-12-24T18:35Z)
+
+- Tag: `ghcr.io/emfa-si/harness-telegram-bot:0.6.0`
+- Digest (multi-arch index, `linux/amd64` + `linux/arm64`):
+  `sha256:da87162127397d72ec7ac337f7d36779fe652229c2b2fdfd083e3fb5fad24ae7`
+- Built from `601815848eabbb7b5c12f0176b7bf4c00cd037eb` by publish workflow
+  run `51644296059` (`success`). PR: `emfa-si/harness-telegram-bot#2`.
+- `apps/david/bot.yaml` in the matching `emfa-si/arch-k3s` patch pins this
+  digest (rollback tag: `0.5.0`).
+
 ## Not yet measured
 
 - Live end-to-end on `@emfasi_test_bot` requires the test bot Secret/drop file
-  (`corp-david-apps/test-telegram` was deleted 2026-12-22) and a published
-  0.6.0 image (GitHub Actions publishes on merge to `main`). Recorded in
+  (`corp-david-apps/test-telegram` was deleted 2026-12-22) and the
+  `arch-k3s` patch applied by the operator. Recorded in
   `emfa-si/arch-k3s:docs/david-deployment.md` when completed.
